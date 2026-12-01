@@ -8,6 +8,7 @@ const http = require('http');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 const { URL } = require('url');
 
 const port = parseInt(process.argv[2], 10) || 8000;
@@ -22,6 +23,74 @@ const PROXY_PREFIX = '/data/';
 const OVERRIDE_DIR = path.join(__dirname, 'data-overrides');
 // Skyculture traduite : une URL par langue (<lang>/western, cf. app.js).
 const SKYCULTURE_I18N = /^\/skycultures\/v3\/(fr|en|es)\/western\/(.*)$/;
+
+// Satellites : la liste amont, rafraîchie chaque nuit, en compte ~14 000
+// (Starlink pour l'essentiel), dont le moteur calcule l'orbite à chaque image :
+// 2 images/s en navigation fin novembre 2026. On ne garde que les satellites
+// visibles à l'œil nu, plus l'ISS, Tiangong et Hubble (~200), avec un cache
+// mémoire pour ne pas refiltrer à chaque visite.
+const SATELLITES_PATH = '/skysources/v1/tle_satellite.jsonl.gz';
+const SAT_MAX_MAG = 4;
+const SAT_ALWAYS = new Set([25544, 48274, 20580]); // ISS, Tiangong, Hubble
+const SAT_TTL_MS = 6 * 3600 * 1000;
+const SAT_UPSTREAM_TIMEOUT_MS = 15000;
+let satCache = null; // { body: Buffer gzip filtré, at: timestamp ms }
+
+/** Garde les lignes JSONL des satellites visibles à l'œil nu (ou toujours affichés). */
+function filterVisibleSatellites(jsonl) {
+    const kept = jsonl.split('\n').filter((line) => {
+        if (!line.trim()) return false;
+        let data;
+        try {
+            data = JSON.parse(line).model_data || {};
+        } catch (_) {
+            return false;
+        }
+        return SAT_ALWAYS.has(data.norad_number)
+            || (typeof data.mag === 'number' && data.mag <= SAT_MAX_MAG);
+    });
+    return kept.length ? kept.join('\n') + '\n' : '';
+}
+
+function serveSatellites(res) {
+    const send = (body) => {
+        res.writeHead(200, {
+            ...corsHeaders,
+            'Content-Type': 'application/gzip',
+            'Content-Length': body.length,
+        });
+        res.end(body);
+    };
+    // En cas d'échec amont, on sert la dernière liste connue plutôt que rien.
+    const fail = (reason) => {
+        if (satCache) return send(satCache.body);
+        res.writeHead(502, corsHeaders);
+        res.end(String(reason));
+    };
+    if (satCache && Date.now() - satCache.at < SAT_TTL_MS) return send(satCache.body);
+
+    const upstreamReq = https.get(UPSTREAM + SATELLITES_PATH, { headers: { 'User-Agent': 'stellarium-proxy' } }, (up) => {
+        if (up.statusCode !== 200) {
+            up.resume();
+            return fail('upstream ' + up.statusCode);
+        }
+        const chunks = [];
+        up.on('data', (c) => chunks.push(c));
+        up.on('error', fail);
+        up.on('end', () => {
+            try {
+                const text = zlib.gunzipSync(Buffer.concat(chunks)).toString('utf8');
+                const body = zlib.gzipSync(filterVisibleSatellites(text));
+                satCache = { body, at: Date.now() };
+                send(body);
+            } catch (err) {
+                fail(err);
+            }
+        });
+    });
+    upstreamReq.setTimeout(SAT_UPSTREAM_TIMEOUT_MS, () => upstreamReq.destroy(new Error('timeout')));
+    upstreamReq.on('error', fail);
+}
 
 const mime = {
     '.html': 'text/html; charset=utf-8',
@@ -85,7 +154,12 @@ function serveLocal(res, filePath) {
 }
 
 function proxy(req, res) {
-    const resolved = resolveDataPath(req.url.slice(PROXY_PREFIX.length - 1));
+    const upstreamPath = req.url.slice(PROXY_PREFIX.length - 1);
+    if (upstreamPath.split('?')[0] === SATELLITES_PATH) {
+        serveSatellites(res);
+        return;
+    }
+    const resolved = resolveDataPath(upstreamPath);
     if (resolved.local) {
         serveLocal(res, resolved.local);
         return;
@@ -145,7 +219,7 @@ const server = http.createServer((req, res) => {
     });
 });
 
-module.exports = { resolveDataPath };
+module.exports = { resolveDataPath, filterVisibleSatellites };
 
 // Démarrage seulement en exécution directe : les tests importent resolveDataPath.
 if (require.main === module) server.listen(port, '0.0.0.0', () => {

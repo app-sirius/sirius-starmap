@@ -13,6 +13,10 @@ The pre-compiled artifacts `stellarium-web-engine.js` and
 `stellarium-web-engine.wasm` are unmodified builds produced from the
 upstream Stellarium Web Engine source code.
 
+The star and deep-sky catalogues in `skydata/` (`stars/`, `dso/`) are
+unmodified copies of `apps/test-skydata/` from the same upstream repository
+(commit 2103935, AGPL-3.0).
+
 The remaining files in this repository (integration code, configuration,
 landscapes, server, HTML/JS host) are original work authored by Sirius and
 released under the same AGPL-3.0 license, as required by the copyleft

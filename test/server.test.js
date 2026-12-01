@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
-const { resolveDataPath } = require('../server.js');
+const { resolveDataPath, filterVisibleSatellites } = require('../server.js');
 const OV = path.join(__dirname, '..', 'data-overrides');
 
 test('index par langue servi en local', () => {
@@ -28,4 +28,21 @@ test('autres chemins : upstream', () => {
 test('traversée de chemin jamais servie en local', () => {
   const r = resolveDataPath('/skycultures/v3/fr/western/../../../../server.js');
   assert.ok(!r.local, JSON.stringify(r));
+});
+
+const sat = (norad, mag) => JSON.stringify({ model: 'tle_satellite', model_data: { norad_number: norad, mag, tle: ['1', '2'] } });
+
+test('satellites : garde ceux visibles à l\'œil nu', () => {
+  const out = filterVisibleSatellites([sat(1, 3.5), sat(2, 6), sat(3, 4)].join('\n'));
+  assert.deepStrictEqual(out.trim().split('\n').map(l => JSON.parse(l).model_data.norad_number), [1, 3]);
+});
+
+test('satellites : ISS, Tiangong et Hubble toujours gardés, même faibles ou sans magnitude', () => {
+  const out = filterVisibleSatellites([sat(25544, 9), sat(48274, undefined), sat(20580, 8), sat(99, undefined)].join('\n'));
+  assert.deepStrictEqual(out.trim().split('\n').map(l => JSON.parse(l).model_data.norad_number), [25544, 48274, 20580]);
+});
+
+test('satellites : lignes vides ou invalides ignorées', () => {
+  assert.strictEqual(filterVisibleSatellites('\n{pas du json}\n' + sat(5, 1) + '\n\n').trim().split('\n').length, 1);
+  assert.strictEqual(filterVisibleSatellites(''), '');
 });
