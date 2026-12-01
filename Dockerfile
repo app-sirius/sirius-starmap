@@ -9,6 +9,9 @@ WORKDIR /app
 COPY app.js i18n.js index.html server.js package.json skyProjection.js skyTrail.js ./
 # Skycultures traduites (noms des constellations par langue), cf. server.js.
 COPY data-overrides ./data-overrides
+# Étoiles et ciel profond hébergés ici : le CDN de Stellarium ne les sert
+# plus (cf. skyDataUrl dans app.js).
+COPY skydata ./skydata
 COPY fonts ./fonts
 COPY landscapes ./landscapes
 COPY sirius-logo.png ./

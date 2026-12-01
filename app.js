@@ -41,6 +41,9 @@ let lastStarLabelsFov = NaN;
 // Threshold below which the camera is "still". 0.05° ~= 0.001 rad — well
 // below visible label drift on a phone screen.
 const CAM_STILL_EPS = 0.001;
+// Délai avant de retenter la résolution d'un label d'étoile introuvable
+// (cf. updateStarLabels : une recherche ratée par image figeait la carte).
+const RESOLVE_RETRY_MS = 2000;
 // Désignations de l'objet actuellement sélectionné par le moteur (tap).
 // On l'utilise pour masquer NOTRE label HTML quand le moteur dessine déjà
 // son propre label de sélection (sinon superposition visuelle).
@@ -182,17 +185,24 @@ async function initStellarium() {
         ]);
 
         const baseUrl = '/data/';
-        const starsPack = 'swe-data-packs/base/2020-09-01/base_2020-09-01_1aa210df';
+        // Étoiles et ciel profond servis par nous (skydata/, copié de
+        // apps/test-skydata du moteur, AGPL-3.0) : depuis fin novembre 2026, le
+        // CDN de Stellarium répond AccessDenied sur ses swe-data-packs. Sans
+        // catalogue, aucune étoile ne s'affiche et la carte rame (cf.
+        // updateStarLabels). Chemin statique, hors du proxy /data/ : une tuile
+        // absente répond 404 (le moteur la traite comme vide) au lieu d'aller
+        // chercher un 403 en amont.
+        const skyDataUrl = '/skydata/';
 
         // CRITICAL — needed for the first night-sky frame at FOV 60°.
-        stel.core.stars.addDataSource({ url: baseUrl + 'swe-data-packs/minimal/2020-09-01/minimal_2020-09-01_186e7ee2/stars', key: 'minimal' });
+        stel.core.stars.addDataSource({ url: skyDataUrl + 'stars', key: 'base' });
         // Une URL par langue : server.js y sert l'index.json traduit (noms des
         // constellations), les illustrations restent celles de western/.
         // L'URL doit finir par « /western » : le moteur tire l'id de la
         // skyculture du dernier segment (key ignorée) et n'active que
         // « western » — avec « western-fr », aucune constellation ne s'affiche.
         stel.core.skycultures.addDataSource({ url: baseUrl + 'skycultures/v3/' + locale.lang + '/western', key: 'western' });
-        stel.core.dsos.addDataSource({ url: baseUrl + starsPack + '/dso' });
+        stel.core.dsos.addDataSource({ url: skyDataUrl + 'dso' });
         stel.core.landscapes.addDataSource({ url: '/landscapes/mylandscape', key: 'mine' });
         stel.core.milkyway.addDataSource({ url: baseUrl + 'surveys/milkyway/v1' });
         stel.core.planets.addDataSource({ url: baseUrl + 'surveys/sso/default/v1', key: 'default' });
@@ -961,9 +971,15 @@ function updateStarLabels() {
     };
 
     for (const sl of starLabels) {
-        if (!sl.obj) {
+        // stel.getObj parcourt tous les objets chargés (satellites compris) :
+        // un nom introuvable coûtait une recherche par label et par image, soit
+        // ~100 ms par image en mouvement et 2 images/s avec 14 000 satellites
+        // (incident du 01/12/2026, catalogue d'étoiles inaccessible). On ne
+        // retente donc une résolution ratée qu'une fois toutes les 2 s.
+        if (!sl.obj && !(now < (sl._nextResolveMs || 0))) {
             sl.obj = resolveObject(sl.name);
             if (sl.obj) sl.designations = sl.obj.designations() || [];
+            else sl._nextResolveMs = now + RESOLVE_RETRY_MS;
         }
         if (!sl.obj) {
             if (sl._visible !== false) {
